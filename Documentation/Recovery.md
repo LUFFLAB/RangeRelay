@@ -1,0 +1,29 @@
+# How RangeRelay recovers a download
+
+Suppose an offline map is 17 MiB. The first background request stops after 1 KiB. The next two requests finish, leaving the last 9 MiB on disk. The file already has its final length because those writes started at offsets 8 MiB and 16 MiB. Measuring file size alone would make a partial map look complete.
+
+![The first 8 MiB stall while the last 9 MiB are saved. Recovery splits only the missing range.](recovery.svg)
+
+## Identify the file
+
+[Resource](../Sources/RangeRelay/Resource.swift) probes the first byte with `Range: bytes=0-0`. A usable response has status 206, a complete length in `Content-Range` and a strong ETag. The checkpoint stores a fingerprint of the original and resolved URLs, the ETag and the file length. Two URLs can share an ETag, so a tag alone cannot identify the file.
+
+Subsequent requests send `If-Match` with the original tag. A server honoring this condition can reject a changed resource before sending its body. The client checks each response's URL, tag, range, length and encoding. An ETag is a version identifier. If your application requires a trusted content digest, verify it separately.
+
+## Record what reached disk
+
+[TransferCheckpoint](../Sources/RangeRelay/TransferCheckpoint.swift) merges intervals as pieces arrive. In the example, the sole saved interval is `[8, 17)` MiB. The transfer synchronizes its file handle before saving an atomic JSON checkpoint. When the client starts again it requests the gaps between saved intervals.
+
+`DownloadProgress.savedBytes` counts recorded bytes. `receivedFraction` is an optional estimate for background transfers. It can include unfinished system requests and fall after a retry. Keep UI updates on the main actor. Wait for `start()` to return before opening the destination.
+
+## Switch sessions
+
+The foreground client schedules up to six 1 MiB ranges at once. During a handoff, it cancels foreground requests and schedules the remaining intervals as background download tasks. A late callback from an old session cannot write to a new request with the same task number.
+
+[RangeFetch](../Sources/RangeRelay/RangeFetch.swift) watches individual background tasks while the process can run. After five seconds without progress on a started response, an eligible range can be retried. Large stalled pieces split in half, so the example retries `[0, 4)` and `[4, 8)` MiB. If the app returns and the whole transfer stays idle for five seconds, the client brings the missing ranges back to the foreground. The same gap then takes eight 1 MiB requests.
+
+The OS chooses when background requests run. The five-second threshold applies to the running client's timer. It cannot guarantee a retry deadline while the app is suspended. See Apple's [background session lifecycle](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29).
+
+## Reproduce the failure
+
+Run [the local example](../Examples/Recovery/). It checks requests against the expected intervals regardless of completion order. A separate cancellation case saves the second MiB first, exits the client and launches a fresh process that must skip that interval. The server compares each completed file with its original random payload.

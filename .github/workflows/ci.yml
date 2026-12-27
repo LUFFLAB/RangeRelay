@@ -1,0 +1,24 @@
+name: Swift
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run unit tests
+        run: swift test
+      - name: Verify recovery against a local HTTP server
+        run: python3 Examples/Recovery/demo.py
+      - name: Build the iOS example
+        run: |
+          xcodebuild -project Examples/iOS/RangeRelayDemo.xcodeproj \
+            -scheme RangeRelayDemo -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
