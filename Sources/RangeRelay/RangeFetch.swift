@@ -336,8 +336,11 @@ final class RangeFetch: @unchecked Sendable {
             fill(session)
             return
         }
-        let failure = rejectedStatus.map(RangeDownloadError.httpStatus) ?? error ?? RangeDownloadError.incomplete
-        retry(lane, error: failure, session: session)
+        if let rejectedStatus {
+            retry(lane, error: RangeDownloadError.httpStatus(rejectedStatus), session: session)
+        } else {
+            retry(lane, error: error ?? RangeDownloadError.incomplete, session: session)
+        }
     }
 
     private func retry(_ lane: Lane, error: Error, session: URLSession, split: Bool = false) {
