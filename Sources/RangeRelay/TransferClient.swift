@@ -5,6 +5,11 @@ import Foundation
 final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let allowsCellularAccess: Bool
+    private let allowsExpensiveNetworkAccess: Bool
+    private let backgroundIdentifier: String?
+    private let onDeferredHandoff: @Sendable () -> Void
+    private var completedInBackground = false
+    private var savedBytesAtClose = false
     private let callbacks: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -22,7 +27,11 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     private var completion: (@MainActor @Sendable () -> Void)?
     private var fetch: RangeFetch?
 
-    init(allowsCellularAccess: Bool) {
+    init(allowsCellularAccess: Bool, allowsExpensiveNetworkAccess: Bool = true,
+         backgroundIdentifier: String? = nil, onDeferredHandoff: @escaping @Sendable () -> Void = {}) {
+        self.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
+        self.backgroundIdentifier = backgroundIdentifier
+        self.onDeferredHandoff = onDeferredHandoff
         self.allowsCellularAccess = allowsCellularAccess
     }
 
@@ -30,6 +39,7 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
         let config = identifier.map { URLSessionConfiguration.background(withIdentifier: $0) } ?? .ephemeral
         config.isDiscretionary = false
         config.allowsCellularAccess = allowsCellularAccess
+        config.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
         config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 6 * 60 * 60
@@ -71,18 +81,21 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
 
     func perform(_ transfer: RangeFetch) async throws {
         try await withCheckedThrowingContinuation { continuation in
+            var handedOff = false
             lock.withLock {
                 transfer.continuation = continuation
                 guard !cancelled else { return transfer.cancel() }
                 fetch = transfer
                 let session = URLSession(configuration: configuration(), delegate: self, delegateQueue: callbacks)
                 foreground = session
-                if wantsBackground {
+                if wantsBackground, transfer.supportsHandoff {
                     handOff(transfer)
+                    handedOff = transfer.isHandedOff
                 } else {
                     transfer.kick(session)
                 }
             }
+            if handedOff { onDeferredHandoff() }
         }
     }
 
@@ -97,14 +110,14 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
         lock.withLock {
             guard !closed, !cancelled else { return }
             wantsBackground = true
-            if let fetch { handOff(fetch) }
+            if let fetch, fetch.supportsHandoff { handOff(fetch) }
         }
     }
 
     // Called under lock. No delegate-owning session is allocated before start().
     private func handOff(_ transfer: RangeFetch) {
         if background == nil {
-            let id = (Bundle.main.bundleIdentifier ?? "RangeRelay") + ".rangerelay." + UUID().uuidString
+            let id = backgroundIdentifier ?? ((Bundle.main.bundleIdentifier ?? "RangeRelay") + ".rangerelay." + UUID().uuidString)
             backgroundID = id
             background = URLSession(configuration: configuration(identifier: id), delegate: self, delegateQueue: callbacks)
         }
@@ -144,6 +157,8 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     func close() {
         let sessions = lock.withLock {
             closed = true
+            completedInBackground = fetch?.isHandedOff == true
+            savedBytesAtClose = fetch?.hasSavedBytes == true
             fetch = nil
             defer {
                 foreground = nil
@@ -165,6 +180,10 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     }
 
     private var current: RangeFetch? { lock.withLock { fetch } }
+    var hasBackgroundTransfer: Bool {
+        lock.withLock { !cancelled && (fetch?.isHandedOff ?? completedInBackground) }
+    }
+    var hasSavedBytes: Bool { lock.withLock { fetch?.hasSavedBytes ?? savedBytesAtClose } }
     var receivedFraction: Double? { current?.receivedFraction }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,

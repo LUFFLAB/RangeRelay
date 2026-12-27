@@ -41,8 +41,18 @@ public final class RangeDownload: Sendable {
             }
             let checkpoint = saved ?? TransferCheckpoint(resource: resource)
             if checkpoint.written < resource.total {
-                let fetch = try RangeFetch(url: url, checkpoint: checkpoint, destination: storage.file, onProgress: progress)
-                try await client.perform(fetch)
+                let handle = try DownloadStorage.openPayload(storage.file)
+                do {
+                    if checkpoint.ranges.isEmpty { try handle.truncate(atOffset: 0) }
+                    let plan = FilePlan(url: url, destination: storage.file, handle: handle, checkpoint: checkpoint)
+                    let fetch = try RangeFetch(plan: plan, saveEachPiece: true, onProgress: progress)
+                    try await client.perform(fetch)
+                    try handle.close()
+                } catch {
+                    try? handle.close()
+                    if case RangeDownloadError.httpStatus(200) = error { throw RangeDownloadError.invalidResponse }
+                    throw error
+                }
             }
             try Task.checkCancellation()
             try client.publish(storage, expectedSize: resource.total)

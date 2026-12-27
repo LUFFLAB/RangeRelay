@@ -15,7 +15,7 @@ In Xcode, choose **File → Add Package Dependencies** and enter `https://github
 For a Swift package, add the dependency and link the product from your target.
 
 ```swift
-.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.1.0"))
+.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.2.0"))
 ```
 
 ```swift
@@ -61,7 +61,25 @@ default: break
 
 Forward background session events from your app delegate with [handleEvents(forBackgroundURLSession:completionHandler:)](Examples/iOS/RangeRelayDemo/RangeRelayDemoApp.swift). It returns `false` for a session the instance does not own. Your app must route that event to the appropriate handler.
 
-iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. Version 0.1 resumes from disk on the next start and does not reattach to sessions from a previous process. Force-quitting stops background transfers.
+iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. RangeRelay resumes from disk on the next start and does not reattach to sessions from a previous process. Force-quitting stops background transfers.
+
+## Use an existing checkpoint format
+
+Starting in 0.2.0, apps that already manage their files and validators can implement [RangeTransferPlan](Sources/RangeRelay/RangeTransfer.swift). The built-in `RangeDownload` API keeps its existing strong ETag and stable URL requirements.
+
+Probe the source first. Choose `.resumable` only when a stable identity lets the app verify every partial response. For a known length without a reliable identifier, use `.replay` and compare every overlap with the saved file. Use `.whole` for a single response with or without a known length. Only `.resumable` can move to a background session.
+
+The plan supplies requests, validates responses, writes bytes and saves its own checkpoint. Keep its file open until `start` returns. Synchronize writes before recording ranges. The app handles conflicts, cleanup and final publication. Keep credentials out of checkpoints.
+
+```swift
+func resume(_ plan: some RangeTransferPlan, transfer: RangeTransfer) async throws {
+    try await transfer.start(plan) { progress in
+        print(progress.savedBytes, "of", progress.totalBytes)
+    }
+}
+```
+
+Use one `RangeTransfer` per attempt. Retain it to forward scene changes and session events, just as you would with `RangeDownload`. Progress reports count bytes saved to disk. A whole response with no known length supplies its final size to the plan at the end of the transfer.
 
 ## Try it locally
 
@@ -76,9 +94,9 @@ The [loopback demo](Examples/Recovery/) serves 17 MiB of random data. It checks 
 
 For a slower 32 MiB transfer with pause and resume, open the [iPhone Simulator example](Examples/iOS/).
 
-## Limits and errors
+## RangeDownload limits and errors
 
-- Use direct HTTP(S) GET URLs. Prefer HTTPS. This release supports nonempty, uncompressed representations with a consistent strong ETag on every `206` response. A server that ignores the probe or supplies only a weak validator produces `.unsupportedServer`.
+- Use direct HTTP(S) GET URLs. Prefer HTTPS. `RangeDownload` supports nonempty, uncompressed representations with a consistent strong ETag on every `206` response. A server that ignores the probe or supplies only a weak validator produces `.unsupportedServer`.
 - A change to the request URL, final redirect URL, ETag or size can invalidate the checkpoint. On `.sourceChanged`, decide whether to discard the old partial file and start again. A refreshed signed URL counts as a change.
 - `.destinationExists` and `.destinationBusy` protect existing files and concurrent writers. For `.invalidCheckpoint`, discard the partial download before retrying. Underlying networking and filesystem errors can propagate directly.
 - Each download manages one file. Your app controls queueing, network policy and the number of simultaneous files. Pass `allowsCellularAccess: false` to disallow cellular transfers.
