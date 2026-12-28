@@ -22,6 +22,8 @@ The foreground client schedules up to six 1 MiB ranges at once. During a handoff
 
 [RangeFetch](../Sources/RangeRelay/RangeFetch.swift) watches individual background tasks while the process can run. After five seconds without progress on a started response, an eligible range can be retried. Large stalled pieces split in half, so the example retries `[0, 4)` and `[4, 8)` MiB. If the app returns and the whole transfer stays idle for five seconds, the client brings the missing ranges back to the foreground. The same gap then takes eight 1 MiB requests.
 
+A range can finish while its file is still waiting for the session delegate. RangeRelay waits for file delivery and any batch of background events to finish before retrying ranges or switching back to foreground requests. After a delayed wake or the end of a batch, it allows five seconds for progress to resume. Ordinary file deliveries preserve the retry deadlines of other ranges.
+
 The OS chooses when background requests run. The five-second threshold applies to the running client's timer. It cannot guarantee a retry deadline while the app is suspended. See Apple's [background session lifecycle](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29).
 
 ## Reproduce the failure
