@@ -11,6 +11,7 @@ python3 Examples/Recovery/demo.py
 | Case | What happens | What the script checks |
 | --- | --- | --- |
 | Normal | A background session downloads three ranges of 8, 8 and 1 MiB. | Each range is requested once. |
+| Backlog | The client returns to the foreground and holds its first progress callback for 12 seconds. | Files waiting for delivery are saved without another request. |
 | Stall | The first range stalls after 1 KiB. The other 9 MiB reach disk. | Only the missing 8 MiB are requested again, in two 4 MiB ranges. |
 | Return | During the same stall, the client calls `prepareForForeground()` after saving 9 MiB. | After the stall timeout, eight 1 MiB foreground requests fill the gap. |
 | Resume | Only the second MiB can finish. The progress callback cancels the foreground download. A new process uses the same URL and destination. | The destination is absent after cancellation. The second process probes again and skips the saved MiB. |

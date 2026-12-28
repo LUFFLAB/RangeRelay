@@ -43,7 +43,8 @@ final class RangeFetch: @unchecked Sendable {
     private var background: URLSession?
     private var takeoverSession: URLSession?
     private var stallWatch: Task<Void, Never>?
-    private let stallInterval: Duration = .seconds(5)
+    private let stallInterval = BackgroundDelivery.stallInterval
+    private var delivery = BackgroundDelivery()
     private var lastActivity = ContinuousClock.now
     private var delayed: [Int64: Piece] = [:]
     private let initialBytes: Int64
@@ -127,11 +128,10 @@ final class RangeFetch: @unchecked Sendable {
         background = session
         lastActivity = .now
         stallWatch = Task { [weak self] in
-            while let deadline = self?.checkForStall() {
-                try? await Task.sleep(until: deadline, clock: .continuous)
-                if ContinuousClock.now > deadline + .seconds(1) {
-                    try? await Task.sleep(for: .seconds(1))
-                }
+            var deadline: ContinuousClock.Instant?
+            while let next = self?.checkForStall(after: deadline) {
+                deadline = next
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             }
         }
         restartLanes(session)
@@ -170,12 +170,24 @@ final class RangeFetch: @unchecked Sendable {
         lanesInFlight[task.taskIdentifier] = lane
     }
 
-    private func checkForStall() -> ContinuousClock.Instant? {
+    func beginDelivery() {
+        lock.withLock { delivery.begin() }
+    }
+
+    func endDelivery(batch: Bool = false) {
+        lock.withLock {
+            lastActivity = .now
+            delivery.end(at: lastActivity, batch: batch)
+        }
+    }
+
+    private func checkForStall(after expected: ContinuousClock.Instant?) -> ContinuousClock.Instant? {
         lock.withLock {
             guard !Task.isCancelled, let background, continuation != nil else { return nil }
             for lane in lanesInFlight.values {
                 recordActivity(lane.task, total: lane.task.countOfBytesReceived)
             }
+            if let next = delivery.nextCheck(after: expected, now: .now) { return next }
             guard let takeoverSession else { return retryStalledPieces(background) }
             let deadline = lastActivity + stallInterval
             guard deadline <= .now else { return deadline }
@@ -300,11 +312,11 @@ final class RangeFetch: @unchecked Sendable {
             } else {
                 written = plan.savedRanges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
             }
-            if background != nil { lastActivity = .now }
             let finishedPiece = saveEachPiece && lane.offset > lane.piece.end
             if background == nil, written != total, !finishedPiece, let lastReport,
                ContinuousClock.now - lastReport < .milliseconds(150) { return }
             try plan.save(totalBytes: total, complete: false)
+            if background != nil { lastActivity = .now }
             lastReport = .now
             guard let total, written > initialBytes else { return }
             report = DownloadProgress(savedBytes: written, totalBytes: total)
