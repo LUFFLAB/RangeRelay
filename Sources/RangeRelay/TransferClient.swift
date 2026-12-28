@@ -135,6 +135,7 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     func handleEvents(_ identifier: String, completion: @escaping @MainActor @Sendable () -> Void) -> Bool {
         lock.withLock {
             guard !closed, backgroundID == identifier, self.completion == nil else { return false }
+            fetch?.beginDelivery()
             self.completion = completion
             return true
         }
@@ -148,6 +149,7 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
 
     private func finishBackgroundEvents() {
         let handler = lock.withLock {
+            if completion != nil { fetch?.endDelivery(batch: true) }
             defer { completion = nil }
             return completion
         }
@@ -202,8 +204,10 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let transfer = current, let response = downloadTask.response,
-              transfer.accept(downloadTask, response: response) else { return }
+        guard let transfer = current else { return }
+        transfer.beginDelivery()
+        defer { transfer.endDelivery() }
+        guard let response = downloadTask.response, transfer.accept(downloadTask, response: response) else { return }
         do {
             let data = try Data(contentsOf: location, options: .mappedIfSafe)
             transfer.write(task: downloadTask, data: data)

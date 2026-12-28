@@ -16,7 +16,7 @@ struct Probe {
     static func run() async throws {
         let args = CommandLine.arguments
         guard args.count == 4, let port = UInt16(args[1]), port != 0,
-              ["normal", "stall", "return", "cancel", "resume", "changed"].contains(args[2])
+              ["normal", "backlog", "stall", "return", "cancel", "resume", "changed"].contains(args[2])
         else { throw URLError(.badURL) }
 
         let mode = args[2]
@@ -26,7 +26,7 @@ struct Probe {
         }
         let destination = URL(fileURLWithPath: args[3])
         let download = RangeDownload(from: source, to: destination)
-        if ["normal", "stall", "return"].contains(mode) {
+        if ["normal", "backlog", "stall", "return"].contains(mode) {
             download.prepareForBackground()
         }
 
@@ -38,6 +38,11 @@ struct Probe {
                     let message = "The destination appeared before the transfer finished.\n"
                     FileHandle.standardError.write(Data(message.utf8))
                     exit(1)
+                }
+                if mode == "backlog", [mib, 8 * mib].contains(progress.savedBytes) {
+                    download.prepareForForeground()
+                    // Hold the serial delegate beyond two stall checks while the server finishes.
+                    Thread.sleep(forTimeInterval: 12)
                 }
                 if mode == "return", progress.savedBytes == 9 * mib {
                     download.prepareForForeground()

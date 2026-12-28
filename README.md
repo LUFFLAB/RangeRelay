@@ -61,7 +61,7 @@ default: break
 
 Forward background session events from your app delegate with [handleEvents(forBackgroundURLSession:completionHandler:)](Examples/iOS/RangeRelayDemo/RangeRelayDemoApp.swift). It returns `false` for a session the instance does not own. Your app must route that event to the appropriate handler.
 
-iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. RangeRelay resumes from disk on the next start and does not reattach to sessions from a previous process. Force-quitting stops background transfers.
+iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. When the app wakes, RangeRelay lets the system deliver completed files before checking for stalled requests again. RangeRelay resumes from disk on the next start and does not reattach to sessions from a previous process. Force-quitting stops background transfers.
 
 ## Use an existing checkpoint format
 

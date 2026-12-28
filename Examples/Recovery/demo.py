@@ -16,6 +16,7 @@ MIB = 1 << 20
 BACKGROUND = [(0, 8), (8, 16), (16, 17)]
 RETRIES = {
     "normal": [],
+    "backlog": [],
     "stall": [(0, 4), (4, 8)],
     "return": [(i, i + 1) for i in range(8)],
 }
