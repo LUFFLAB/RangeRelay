@@ -15,7 +15,7 @@ In Xcode, choose **File → Add Package Dependencies** and enter `https://github
 For a Swift package, add the dependency and link the product from your target.
 
 ```swift
-.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.2.1"))
+.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.2.2"))
 ```
 
 ```swift
