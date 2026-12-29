@@ -86,6 +86,19 @@ final class RangeTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testBusySessionIdentifierKeepsDeferredTransferInForeground() async throws {
+        let id = UUID().uuidString
+        let live = try BackgroundSessions.shared.register(id)
+        defer { live.remove() }
+        let transfer = RangeTransfer(backgroundIdentifier: id) { XCTFail("Unexpected handoff") }
+        transfer.prepareForBackground()
+        let plan = Plan(savedRanges: [0..<8]) { _, complete in XCTAssertTrue(complete) }
+        try await transfer.start(plan)
+        XCTAssertFalse(transfer.hasBackgroundTransfer)
+        XCTAssertThrowsError(try BackgroundSessions.shared.register(id))
+    }
+
+    @MainActor
     func testCancellationBeforeStartPreventsHandoffAndSave() async throws {
         let transfer = RangeTransfer(onDeferredHandoff: { XCTFail("Unexpected handoff") })
         transfer.prepareForBackground()

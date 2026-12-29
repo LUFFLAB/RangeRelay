@@ -10,6 +10,14 @@ public final class RangeDownload: Sendable {
     private let destination: URL
     private let client: TransferClient
 
+    /// Request cancellation of abandoned RangeDownload and RangeTransfer sessions at app launch.
+    /// Returns the number of sessions submitted for cancellation. Live transfers and saved
+    /// ranges are preserved. The first start in a process also performs this check.
+    @discardableResult
+    public static func cancelAbandonedSessions() -> Int {
+        TransferClient.cancelAbandonedSessions()
+    }
+
     /// The destination's parent directory must already exist. Existing files are never replaced.
     public init(from url: URL, to destination: URL, allowsCellularAccess: Bool = true) {
         self.url = url

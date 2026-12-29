@@ -24,8 +24,18 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     private var foreground: URLSession?
     private var background: URLSession?
     private var backgroundID: String?
+    private var record: BackgroundSessions.Record?
     private var completion: (@MainActor @Sendable () -> Void)?
     private var fetch: RangeFetch?
+
+    private static let initialCleanup: Void = { _ = cancelAbandonedSessions() }()
+
+    static func cancelAbandonedSessions() -> Int {
+        BackgroundSessions.shared.cancelAbandoned { identifier in
+            URLSession(configuration: .background(withIdentifier: identifier),
+                       delegate: AbandonedSessionDelegate(), delegateQueue: nil).invalidateAndCancel()
+        }
+    }
 
     init(allowsCellularAccess: Bool, allowsExpensiveNetworkAccess: Bool = true,
          backgroundIdentifier: String? = nil, onDeferredHandoff: @escaping @Sendable () -> Void = {}) {
@@ -50,6 +60,7 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     }
 
     func begin() throws {
+        _ = Self.initialCleanup
         try lock.withLock {
             guard !started else { throw RangeDownloadError.alreadyStarted }
             guard !cancelled else { throw CancellationError() }
@@ -88,12 +99,9 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
                 fetch = transfer
                 let session = URLSession(configuration: configuration(), delegate: self, delegateQueue: callbacks)
                 foreground = session
-                if wantsBackground, transfer.supportsHandoff {
-                    handOff(transfer)
-                    handedOff = transfer.isHandedOff
-                } else {
-                    transfer.kick(session)
-                }
+                if wantsBackground, transfer.supportsHandoff { handOff(transfer) }
+                handedOff = transfer.isHandedOff
+                if !handedOff { transfer.kick(session) }
             }
             if handedOff { onDeferredHandoff() }
         }
@@ -118,6 +126,9 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     private func handOff(_ transfer: RangeFetch) {
         if background == nil {
             let id = backgroundIdentifier ?? ((Bundle.main.bundleIdentifier ?? "RangeRelay") + ".rangerelay." + UUID().uuidString)
+            // Keep using the foreground session if we cannot safely own this identifier.
+            guard let record = try? BackgroundSessions.shared.register(id) else { return }
+            self.record = record
             backgroundID = id
             background = URLSession(configuration: configuration(identifier: id), delegate: self, delegateQueue: callbacks)
         }
@@ -157,7 +168,7 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     }
 
     func close() {
-        let sessions = lock.withLock {
+        let (sessions, record) = lock.withLock {
             closed = true
             completedInBackground = fetch?.isHandedOff == true
             savedBytesAtClose = fetch?.hasSavedBytes == true
@@ -165,10 +176,12 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
             defer {
                 foreground = nil
                 background = nil
+                self.record = nil
             }
-            return [foreground, background].compactMap { $0 }
+            return ([foreground, background].compactMap { $0 }, self.record)
         }
         for session in sessions { session.invalidateAndCancel() }
+        record?.remove()
         finishBackgroundEvents()
     }
 
@@ -219,4 +232,11 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         current?.finishedTask(task, error: error, session: session)
     }
+}
+
+/// A previous process's session may have completed files waiting for a delegate.
+/// Only the checkpoint can tell the next attempt which bytes it can reuse.
+private final class AbandonedSessionDelegate: NSObject, URLSessionDownloadDelegate {
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
 }
