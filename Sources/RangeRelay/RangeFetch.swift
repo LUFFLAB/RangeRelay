@@ -21,6 +21,13 @@ final class RangeFetch: @unchecked Sendable {
 
         var length: Int64 { end + 1 - start }
 
+        func after(_ offset: Int64) -> Piece? {
+            guard offset <= end else { return nil }
+            var rest = self
+            rest.start = offset
+            return rest
+        }
+
         mutating func split(after length: Int64) -> Piece {
             var remainder = self
             remainder.start += length
@@ -37,9 +44,21 @@ final class RangeFetch: @unchecked Sendable {
         var lastProgress: ContinuousClock.Instant?
     }
 
+    /// A cancelled background task whose bytes have yet to reach the store.
+    private struct Retired {
+        var lane: Lane
+        let stalled: Bool
+    }
+
     private let lock = NSLock()
     private var pending: [Piece] = []
     private var lanesInFlight: [Int: Lane] = [:]
+    private var retired: [ObjectIdentifier: Retired] = [:]
+    private var lastReclaim = ContinuousClock.now
+    private let reclaimLimit: Duration = .seconds(2)
+    private var ending: Result<Void, Error>?
+    private var report: DownloadProgress?
+    private var transport: URLSession?
     private var background: URLSession?
     private var takeoverSession: URLSession?
     private var stallWatch: Task<Void, Never>?
@@ -55,16 +74,15 @@ final class RangeFetch: @unchecked Sendable {
 
     var hasSavedBytes: Bool { lock.withLock { written > 0 } }
     var isHandedOff: Bool { lock.withLock { background != nil } }
-    var isSettled: Bool { lock.withLock { continuation == nil } }
+    var isSettled: Bool { lock.withLock { !isRunning } }
+    private var isRunning: Bool { continuation != nil && ending == nil }
 
     var receivedFraction: Double? {
         lock.withLock {
-            guard background != nil, continuation != nil, let total else { return nil }
+            guard background != nil, isRunning, let total else { return nil }
             var bytes = written
-            for lane in lanesInFlight.values {
-                guard lane.received > 0, lane.offset == lane.piece.start,
-                      let http = lane.task.response as? HTTPURLResponse, http.statusCode == 206,
-                      (try? validate(http, piece: lane.piece)) != nil else { continue }
+            for lane in Array(lanesInFlight.values) + retired.values.map(\.lane) {
+                guard lane.received > 0, lane.offset == lane.piece.start, matchesResponse(lane) else { continue }
                 bytes += min(lane.received, lane.piece.length)
             }
             return Double(bytes) / Double(total)
@@ -108,45 +126,59 @@ final class RangeFetch: @unchecked Sendable {
         pending.reverse()
     }
 
+    /// Make one change under the lock. Report progress and completion, in that order, after releasing it.
+    private func update<T>(_ change: () -> T) -> T {
+        lock.lock()
+        let result = change()
+        let report = self.report
+        self.report = nil
+        let end = finishEnding()
+        lock.unlock()
+        if let report { onProgress(report) }
+        end?()
+        return result
+    }
+
     private func enqueue(_ range: Range<Int64>) {
         guard !range.isEmpty else { return }
         pending.append(Piece(start: range.lowerBound, end: range.upperBound - 1))
     }
 
     func kick(_ session: URLSession) {
-        lock.lock()
-        defer { lock.unlock() }
-        fill(session)
+        update {
+            transport = session
+            fill(session)
+        }
     }
 
     // Switch transports without marking in-flight bytes as saved.
     func handOff(to session: URLSession) {
-        lock.lock()
-        defer { lock.unlock() }
-        takeoverSession = nil
-        guard supportsHandoff, continuation != nil, background == nil else { return }
-        background = session
-        lastActivity = .now
-        stallWatch = Task { [weak self] in
-            var deadline: ContinuousClock.Instant?
-            while let next = self?.checkForStall(after: deadline) {
-                deadline = next
-                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+        update {
+            takeoverSession = nil
+            guard supportsHandoff, isRunning, background == nil else { return }
+            background = session
+            lastActivity = .now
+            stallWatch = Task { [weak self] in
+                var deadline: ContinuousClock.Instant?
+                while let next = self?.checkForStall(after: deadline) {
+                    deadline = next
+                    do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+                }
             }
+            restartLanes(session)
         }
-        restartLanes(session)
     }
 
     func prepareForForeground(_ session: URLSession) {
         lock.withLock {
-            guard background != nil, continuation != nil, takeoverSession == nil else { return }
+            guard background != nil, isRunning, takeoverSession == nil else { return }
             takeoverSession = session
             lastActivity = .now
         }
     }
 
     func received(_ task: URLSessionDownloadTask, total: Int64) {
-        lock.withLock {
+        update {
             guard owns(task), let lane = lanesInFlight[task.taskIdentifier],
                   rejected[task.taskIdentifier] == nil else { return }
             if let response = task.response, lane.lastProgress == nil,
@@ -182,8 +214,8 @@ final class RangeFetch: @unchecked Sendable {
     }
 
     private func checkForStall(after expected: ContinuousClock.Instant?) -> ContinuousClock.Instant? {
-        lock.withLock {
-            guard !Task.isCancelled, let background, continuation != nil else { return nil }
+        update {
+            guard !Task.isCancelled, let background, isRunning else { return nil }
             for lane in lanesInFlight.values {
                 recordActivity(lane.task, total: lane.task.countOfBytesReceived)
             }
@@ -216,31 +248,110 @@ final class RangeFetch: @unchecked Sendable {
                 continue
             }
             lanesInFlight.removeValue(forKey: id)
-            lane.task.cancel()
-            retry(lane, error: URLError(.timedOut), session: session, split: true)
-            if continuation == nil { return nil }
+            retire(lane, stalled: true)
+            if !isRunning { return nil }
         }
         return next
     }
 
     private func restartLanes(_ session: URLSession) {
-        for lane in lanesInFlight.values {
-            lane.task.cancel()
-            if lane.offset <= lane.piece.end {
-                var remaining = lane.piece
-                remaining.start = lane.offset
-                pending.append(remaining)
-            }
-        }
+        transport = session
+        let lanes = lanesInFlight
         lanesInFlight.removeAll()
+        for (id, lane) in lanes {
+            if rejected[id] == nil { retire(lane) } else { drop(lane) }
+        }
         rejected.removeAll()
         pending.append(contentsOf: delayed.values)
         delayed.removeAll()
         fill(session)
     }
 
+    private func drop(_ lane: Lane, stalled: Bool = false) {
+        lane.task.cancel()
+        requeue(lane, stalled: stalled)
+    }
+
+    /// Cancel a task without giving up the bytes it received. A download task returns them
+    /// through finishedTask, so its range stays out of the queue until then.
+    private func retire(_ lane: Lane, stalled: Bool = false) {
+        guard let task = lane.task as? URLSessionDownloadTask, task.countOfBytesReceived > 0 else {
+            return drop(lane, stalled: stalled)
+        }
+        if retired.isEmpty {
+            lastReclaim = .now
+            watchReclaim(after: reclaimLimit)
+        }
+        retired[ObjectIdentifier(task)] = Retired(lane: lane, stalled: stalled)
+        // A complete file is already on its way to the delegate.
+        if task.countOfBytesReceived < lane.piece.length { task.cancel(byProducingResumeData: { _ in }) }
+    }
+
+    private func requeue(_ lane: Lane, stalled: Bool) {
+        guard isRunning, let rest = lane.piece.after(lane.offset) else { return }
+        if stalled, let transport {
+            retry(lane, error: URLError(.timedOut), session: transport, split: true)
+        } else {
+            pending.append(rest)
+        }
+    }
+
+    // Never let a missing delegate callback hold up a pause or a retry.
+    private func watchReclaim(after delay: Duration) {
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            self?.abandonReclaim()
+        }
+    }
+
+    private func abandonReclaim() {
+        update {
+            guard !retired.isEmpty else { return }
+            let remaining = reclaimLimit - (ContinuousClock.now - lastReclaim)
+            guard remaining <= .zero else { return watchReclaim(after: remaining) }
+            let lanes = retired.values
+            retired.removeAll()
+            for item in lanes { drop(item.lane, stalled: item.stalled) }
+            if let transport { fill(transport) }
+        }
+    }
+
+    private func matchesResponse(_ lane: Lane) -> Bool {
+        guard let http = lane.task.response as? HTTPURLResponse, http.statusCode == 206 else { return false }
+        return (try? validate(http, piece: lane.piece)) != nil
+    }
+
+    /// Store the bytes of an unfinished background task as if they had arrived in the foreground.
+    private func keep(_ body: Data?, in lane: inout Lane) {
+        guard let body, !body.isEmpty, supportsHandoff, lane.offset == lane.piece.start,
+              Int64(body.count) <= lane.piece.length, matchesResponse(lane) else { return }
+        do {
+            try store(body, in: &lane)
+        } catch {
+            settle(error)
+        }
+    }
+
+    private func store(_ data: Data, in lane: inout Lane) throws {
+        try plan.write(data, at: lane.offset)
+        lane.offset += Int64(data.count)
+        if supportsHandoff {
+            written += Int64(data.count)
+        } else {
+            written = plan.savedRanges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+        }
+        let finishedPiece = saveEachPiece && lane.offset > lane.piece.end
+        if background == nil, written != total, !finishedPiece, let lastReport,
+           ContinuousClock.now - lastReport < .milliseconds(150) { return }
+        try plan.save(totalBytes: total, complete: false)
+        if background != nil { lastActivity = .now }
+        lastReport = .now
+        guard let total, written > initialBytes else { return }
+        report = DownloadProgress(savedBytes: written, totalBytes: total)
+    }
+
     func failDownload(_ task: URLSessionDownloadTask, error: Error) {
-        lock.withLock {
+        update {
             if owns(task) { settle(error) }
         }
     }
@@ -251,15 +362,16 @@ final class RangeFetch: @unchecked Sendable {
     }
 
     func cancel() {
-        lock.withLock { settle(CancellationError()) }
+        update { settle(CancellationError()) }
     }
 
     func accept(_ task: URLSessionTask, response: URLResponse) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard owns(task), let lane = lanesInFlight[task.taskIdentifier],
-              rejected[task.taskIdentifier] == nil else { return false }
-        return acceptResponse(response, lane: lane)
+        update {
+            if let lane = retired[ObjectIdentifier(task)]?.lane { return matchesResponse(lane) }
+            guard owns(task), let lane = lanesInFlight[task.taskIdentifier],
+                  rejected[task.taskIdentifier] == nil else { return false }
+            return acceptResponse(response, lane: lane)
+        }
     }
 
     private func acceptResponse(_ response: URLResponse, lane: Lane) -> Bool {
@@ -292,36 +404,24 @@ final class RangeFetch: @unchecked Sendable {
     }
 
     func write(task: URLSessionTask, data: Data) {
-        lock.lock()
-        var report: DownloadProgress?
-        defer {
-            lock.unlock()
-            if let report { onProgress(report) }
-        }
-        guard !data.isEmpty, owns(task), rejected[task.taskIdentifier] == nil, var lane = lanesInFlight[task.taskIdentifier] else { return }
-        guard Int64(data.count) <= lane.piece.end + 1 - lane.offset else {
-            settle(RangeDownloadError.incomplete)
-            return
-        }
-        do {
-            try plan.write(data, at: lane.offset)
-            lane.offset += Int64(data.count)
-            lanesInFlight[task.taskIdentifier] = lane
-            if supportsHandoff {
-                written += Int64(data.count)
-            } else {
-                written = plan.savedRanges.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }
+        update {
+            if var item = retired[ObjectIdentifier(task)] {
+                lastReclaim = .now
+                keep(data, in: &item.lane)
+                retired[ObjectIdentifier(task)] = item
+                return
             }
-            let finishedPiece = saveEachPiece && lane.offset > lane.piece.end
-            if background == nil, written != total, !finishedPiece, let lastReport,
-               ContinuousClock.now - lastReport < .milliseconds(150) { return }
-            try plan.save(totalBytes: total, complete: false)
-            if background != nil { lastActivity = .now }
-            lastReport = .now
-            guard let total, written > initialBytes else { return }
-            report = DownloadProgress(savedBytes: written, totalBytes: total)
-        } catch {
-            settle(error)
+            guard !data.isEmpty, owns(task), rejected[task.taskIdentifier] == nil, var lane = lanesInFlight[task.taskIdentifier] else { return }
+            guard Int64(data.count) <= lane.piece.end + 1 - lane.offset else {
+                settle(RangeDownloadError.incomplete)
+                return
+            }
+            do {
+                try store(data, in: &lane)
+                lanesInFlight[task.taskIdentifier] = lane
+            } catch {
+                settle(error)
+            }
         }
     }
 
@@ -332,26 +432,35 @@ final class RangeFetch: @unchecked Sendable {
         return offset
     }
 
-    func finishedTask(_ task: URLSessionTask, error: Error?, session: URLSession) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard owns(task), let lane = lanesInFlight.removeValue(forKey: task.taskIdentifier) else { return }
-        let rejectedStatus = rejected.removeValue(forKey: task.taskIdentifier)
-        if mode == .whole, total == nil, error == nil, rejectedStatus == nil {
-            do {
-                total = try Self.wholeLength(atEOF: lane.offset, savedRanges: plan.savedRanges)
-            } catch {
-                return settle(error)
+    func finishedTask(_ task: URLSessionTask, error: Error?, body: Data?, session: URLSession) {
+        update {
+            if var item = retired.removeValue(forKey: ObjectIdentifier(task)) {
+                lastReclaim = .now
+                keep(body, in: &item.lane)
+                requeue(item.lane, stalled: item.stalled)
+                if let transport { fill(transport) }
+                return
             }
-        }
-        if error == nil, rejectedStatus == nil, let total, lane.offset == min(lane.piece.end + 1, total) {
-            fill(session)
-            return
-        }
-        if let rejectedStatus {
-            retry(lane, error: RangeDownloadError.httpStatus(rejectedStatus), session: session)
-        } else {
-            retry(lane, error: error ?? RangeDownloadError.incomplete, session: session)
+            guard owns(task), var lane = lanesInFlight.removeValue(forKey: task.taskIdentifier) else { return }
+            let rejectedStatus = rejected.removeValue(forKey: task.taskIdentifier)
+            if rejectedStatus == nil { keep(body, in: &lane) }
+            if mode == .whole, total == nil, error == nil, rejectedStatus == nil {
+                do {
+                    total = try Self.wholeLength(atEOF: lane.offset, savedRanges: plan.savedRanges)
+                } catch {
+                    return settle(error)
+                }
+            }
+            // An error after the last byte of a range does not make its bytes incomplete.
+            if rejectedStatus == nil, let total, lane.offset == min(lane.piece.end + 1, total) {
+                fill(session)
+                return
+            }
+            if let rejectedStatus {
+                retry(lane, error: RangeDownloadError.httpStatus(rejectedStatus), session: session)
+            } else {
+                retry(lane, error: error ?? RangeDownloadError.incomplete, session: session)
+            }
         }
     }
 
@@ -379,17 +488,17 @@ final class RangeFetch: @unchecked Sendable {
         delayed[piece.start] = piece
         DispatchQueue.global().asyncAfter(deadline: .now() + retryAfter.timeIntervalSinceNow) { [weak self, start = piece.start] in
             guard let self else { return }
-            self.lock.lock()
-            defer { self.lock.unlock() }
-            guard self.delayed[start]?.retryAfter == retryAfter, let rest = self.delayed.removeValue(forKey: start) else { return }
-            self.pending.append(rest)
-            self.fill(session)
+            self.update {
+                guard self.delayed[start]?.retryAfter == retryAfter, let rest = self.delayed.removeValue(forKey: start) else { return }
+                self.pending.append(rest)
+                self.fill(session)
+            }
         }
         return true
     }
 
     private func fill(_ session: URLSession) {
-        guard continuation != nil else { return }
+        guard isRunning else { return }
         // Queue larger requests before suspension. The system decides actual concurrency.
         let limit = background == nil ? lanes : 128
         let chunk = background == nil ? self.chunk : max(self.chunk * 8, (total ?? 0) / 96 + 1)
@@ -402,6 +511,9 @@ final class RangeFetch: @unchecked Sendable {
             let task: URLSessionTask
             if let background {
                 task = background.downloadTask(with: request)
+                task.taskDescription = plan.recoveryKey.flatMap {
+                    RecoveryLabel(key: $0, bytes: piece.start..<(piece.end + 1)).text
+                }
                 if let retryAfter = piece.retryAfter { task.earliestBeginDate = retryAfter }
             } else {
                 task = session.dataTask(with: request)
@@ -409,7 +521,7 @@ final class RangeFetch: @unchecked Sendable {
             lanesInFlight[task.taskIdentifier] = Lane(task: task, piece: piece, offset: piece.start)
             task.resume()
         }
-        if lanesInFlight.isEmpty && delayed.isEmpty {
+        if lanesInFlight.isEmpty && delayed.isEmpty && retired.isEmpty {
             guard let total, total > 0, written == total else { return settle(RangeDownloadError.incomplete) }
             var offset: Int64 = 0
             for range in plan.savedRanges {
@@ -422,20 +534,33 @@ final class RangeFetch: @unchecked Sendable {
     }
 
     private func settle(_ error: Error?) {
-        guard let continuation else { return }
-        self.continuation = nil
+        guard isRunning else { return }
+        ending = error.map { .failure($0) } ?? .success(())
         stallWatch?.cancel()
         stallWatch = nil
-        for lane in lanesInFlight.values { lane.task.cancel() }
+        let lanes = lanesInFlight
         lanesInFlight.removeAll()
         delayed.removeAll()
+        for (id, lane) in lanes {
+            if rejected[id] == nil { retire(lane) } else { drop(lane) }
+        }
+    }
+
+    /// Resume the caller once every retired task has returned its bytes.
+    private func finishEnding() -> (() -> Void)? {
+        guard retired.isEmpty, let ending, let continuation else { return nil }
+        self.continuation = nil
         do {
-            if written > 0 { try plan.save(totalBytes: total, complete: error == nil) }
-            if let error { throw error }
-            continuation.resume()
+            if written > 0 {
+                var complete = false
+                if case .success = ending { complete = true }
+                try plan.save(totalBytes: total, complete: complete)
+            }
+            try ending.get()
+            return { continuation.resume() }
         } catch {
             background = nil
-            continuation.resume(throwing: error)
+            return { continuation.resume(throwing: error) }
         }
     }
 }

@@ -29,6 +29,9 @@ public protocol RangeTransferPlan: Sendable {
     func shouldRetry(statusCode: Int) -> Bool
     /// Set this only for services that terminate otherwise healthy partial responses.
     var resetsRetryCountOnProgress: Bool { get }
+    /// Lets recoverAbandonedSessions find this store after the process exits. The system keeps
+    /// the key with each background task, so leave credentials out of it.
+    var recoveryKey: String? { get }
 
     /// Update savedRanges after a successful write. Reject inconsistent overlaps.
     mutating func write(_ data: Data, at offset: Int64) throws
@@ -39,6 +42,7 @@ public protocol RangeTransferPlan: Sendable {
 public extension RangeTransferPlan {
     func shouldRetry(statusCode: Int) -> Bool { false }
     var resetsRetryCountOnProgress: Bool { false }
+    var recoveryKey: String? { nil }
 }
 
 /// Runs a preflighted transfer into a caller-owned store. One instance per attempt.
@@ -52,6 +56,18 @@ public final class RangeTransfer: Sendable {
     @discardableResult
     public static func cancelAbandonedSessions() -> Int {
         TransferClient.cancelAbandonedSessions()
+    }
+
+    /// Saves what the background sessions of an exited process received, then closes them.
+    /// Await this at launch, before starting a transfer into one of the same stores.
+    ///
+    /// The closure reopens the store for a recoveryKey and the URL its request used. It runs once
+    /// per range, one at a time. Return nil to discard the bytes. Each response must pass the plan's
+    /// validate before write and save. Sessions without a key are cancelled, as in cancelAbandonedSessions.
+    public static func recoverAbandonedSessions(
+        plan: @escaping @Sendable (_ recoveryKey: String, _ source: URL) -> (any RangeTransferPlan)?
+    ) async {
+        await TransferClient.recoverAbandonedSessions(plan: plan)
     }
 
     /// Supply a new, nonsecret identifier per attempt when routing background events yourself.

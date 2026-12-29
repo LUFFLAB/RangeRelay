@@ -77,9 +77,19 @@ struct BackgroundSessions: Sendable {
     }
 
     func cancelAbandoned(cancel: (String) -> Void) -> Int {
+        let sessions = claimAbandoned()
+        for session in sessions {
+            cancel(session.identifier)
+            session.record.remove()
+        }
+        return sessions.count
+    }
+
+    /// Takes over the records of exited processes. Remove each one after closing its session.
+    func claimAbandoned() -> [(identifier: String, record: Record)] {
         guard let parent = try? openDirectory(),
-              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return 0 }
-        var count = 0
+              let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        var claimed: [(identifier: String, record: Record)] = []
         for name in names where name.hasSuffix(".session") {
             let fd = openat(parent.fileDescriptor, name, Self.flags | O_RDWR)
             guard fd >= 0 else { continue }
@@ -88,10 +98,8 @@ struct BackgroundSessions: Sendable {
                   let bytes = try? record.handle.read(upToCount: Self.maxBytes), bytes.count == size,
                   !bytes.contains(0), let identifier = String(data: bytes, encoding: .utf8),
                   Self.digest(identifier) + ".session" == name else { continue }
-            cancel(identifier)
-            record.remove()
-            count += 1
+            claimed.append((identifier, record))
         }
-        return count
+        return claimed
     }
 }

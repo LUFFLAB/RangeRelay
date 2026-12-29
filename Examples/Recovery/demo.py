@@ -14,13 +14,16 @@ import time
 ROOT = Path(__file__).resolve().parent
 MIB = 1 << 20
 BACKGROUND = [(0, 8), (8, 16), (16, 17)]
+PARTIAL = {"stall": 2, "return": 2, "pause": 3}
 SAVED = {"resume": (MIB, 2 * MIB), "relaunch": (8 * MIB, 16 * MIB)}
 RETRIES = {
     "normal": [],
     "backlog": [],
-    "stall": [(0, 4), (4, 8)],
-    "return": [(i, i + 1) for i in range(8)],
+    "stall": [(2, 5), (5, 8)],
+    "return": [(i, i + 1) for i in range(2, 8)],
+    "pause": [(i, i + 1) for i in range(3, 17)],
 }
+FIRST_ATTEMPT = {"pause": "hold", "resume": "cancel", "relaunch": "crash"}
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -76,8 +79,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for offset in range(0, len(body), block):
                 time.sleep(0.15)
                 self.wfile.write(body[offset:offset + block])
-        elif server.mode in ("stall", "return") and (start, stop) == (0, 8 * MIB):
-            self.wfile.write(body[:1024])
+        elif server.mode in PARTIAL and (start, stop) == (0, 8 * MIB):
+            self.wfile.write(body[:PARTIAL[server.mode] * MIB])
+            server.release.wait(timeout=40)
+        elif server.mode == "pause" and not probe and not server.release.is_set():
             server.release.wait(timeout=40)
         elif server.mode in SAVED and not probe and (start, stop) != SAVED[server.mode]:
             # Only one non-leading range can reach disk before the first process exits.
@@ -97,12 +102,12 @@ def check(binary, folder, mode):
         def run(attempt):
             subprocess.run([binary, str(server.server_port), attempt, destination],
                            check=True, timeout=35)
-            if attempt in ("cancel", "crash", "changed") and destination.exists():
+            if attempt in ("hold", "cancel", "crash", "changed") and destination.exists():
                 raise RuntimeError(f"{attempt} published an incomplete file")
 
         try:
-            if mode in SAVED:
-                run("cancel" if mode == "resume" else "crash")
+            if mode in FIRST_ATTEMPT:
+                run(FIRST_ATTEMPT[mode])
                 server.release.set()
             run(mode)
         finally:
@@ -112,7 +117,13 @@ def check(binary, folder, mode):
 
     requests = server.requests
     if mode in RETRIES:
-        expected = [(0, 1)] + [(a * MIB, b * MIB) for a, b in BACKGROUND + RETRIES[mode]]
+        background = BACKGROUND
+        if mode in FIRST_ATTEMPT:
+            # The first process may exit before the system opens every background request.
+            first = requests[1:requests.index((0, 1), 1)]
+            background = [(a, b) for a, b in BACKGROUND if a == 0 or (a * MIB, b * MIB) in first]
+        probes = [(0, 1)] * (2 if mode in FIRST_ATTEMPT else 1)
+        expected = probes + [(a * MIB, b * MIB) for a, b in background + RETRIES[mode]]
         if sorted(requests) != sorted(expected):
             raise RuntimeError(f"Unexpected ranges in bytes: {requests}")
         ranges = " ".join(f"[{a // MIB},{b // MIB})" for a, b in requests if b > 1)

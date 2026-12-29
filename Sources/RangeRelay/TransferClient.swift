@@ -37,6 +37,19 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
         }
     }
 
+    static func recoverAbandonedSessions(plan: @escaping AbandonedSession.PlanSource) async {
+        // One queue for every session, because two of them can hold ranges of the same store.
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let sessions = BackgroundSessions.shared.claimAbandoned()
+        await withTaskGroup(of: Void.self) { group in
+            for (identifier, _) in sessions {
+                group.addTask { await AbandonedSession.recover(identifier, on: queue, plan: plan) }
+            }
+        }
+        for (_, record) in sessions { record.remove() }
+    }
+
     init(allowsCellularAccess: Bool, allowsExpensiveNetworkAccess: Bool = true,
          backgroundIdentifier: String? = nil, onDeferredHandoff: @escaping @Sendable () -> Void = {}) {
         self.allowsExpensiveNetworkAccess = allowsExpensiveNetworkAccess
@@ -230,7 +243,9 @@ final class TransferClient: NSObject, URLSessionDataDelegate, URLSessionDownload
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        current?.finishedTask(task, error: error, session: session)
+        // Take the file even for a task that no longer matters, so it cannot pile up.
+        let body = PartialBody.take(from: error)
+        current?.finishedTask(task, error: error, body: body, session: session)
     }
 }
 
