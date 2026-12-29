@@ -69,7 +69,8 @@ public final class RangeDownload: Sendable {
         }
     }
 
-    /// Stops this attempt, preserving the saved ranges. Await the attempt before starting another.
+    /// Stops this attempt, preserving the saved ranges and any recoverable bytes of unfinished
+    /// background requests. Await the attempt before starting another.
     public func cancel() { client.cancel() }
 
     /// Moves incomplete ranges to a system background URL session.

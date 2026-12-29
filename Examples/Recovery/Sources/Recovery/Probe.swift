@@ -17,7 +17,7 @@ struct Probe {
     static func run() async throws {
         let args = CommandLine.arguments
         guard args.count == 4, let port = UInt16(args[1]), port != 0,
-              ["normal", "backlog", "stall", "return", "cancel", "resume",
+              ["normal", "backlog", "stall", "return", "hold", "pause", "cancel", "resume",
                "crash", "relaunch", "changed"].contains(args[2])
         else { throw URLError(.badURL) }
 
@@ -29,17 +29,24 @@ struct Probe {
                 throw CheckFailed.unexpectedCancellationCounts(first, second)
             }
         }
-        let route = ["cancel": "resume", "crash": "relaunch"][mode] ?? mode
+        let route = ["hold": "pause", "cancel": "resume", "crash": "relaunch"][mode] ?? mode
         guard let source = URL(string: "http://127.0.0.1:\(port)/\(route)") else {
             throw URLError(.badURL)
         }
         let destination = URL(fileURLWithPath: args[3])
         let download = RangeDownload(from: source, to: destination)
-        if ["normal", "backlog", "stall", "return", "crash"].contains(mode) {
+        if ["normal", "backlog", "stall", "return", "hold", "crash"].contains(mode) {
             download.prepareForBackground()
         }
 
         let mib: Int64 = 1 << 20
+        if mode == "hold" {
+            // No range can finish, so only unfinished background bytes are at stake.
+            Task {
+                while (download.receivedFraction ?? 0) < 3.0 / 17 { try? await Task.sleep(for: .milliseconds(20)) }
+                download.cancel()
+            }
+        }
         do {
             try await download.start { progress in
                 if progress.savedBytes < progress.totalBytes,
@@ -64,13 +71,13 @@ struct Probe {
                     download.cancel()
                 }
             }
-        } catch is CancellationError where mode == "cancel" {
+        } catch is CancellationError where mode == "cancel" || mode == "hold" {
             return
         } catch RangeDownloadError.sourceChanged where mode == "changed" {
             return
         }
 
-        if ["cancel", "crash", "changed"].contains(mode) {
+        if ["hold", "cancel", "crash", "changed"].contains(mode) {
             throw CheckFailed.unexpectedSuccess
         }
     }

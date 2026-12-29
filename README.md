@@ -4,7 +4,7 @@ Resume large HTTP downloads on iOS and macOS. RangeRelay tracks which bytes reac
 
 **Swift 6 · iOS 16+ · macOS 13+ · No external dependencies**
 
-![A stalled 8 MiB range is retried in two 4 MiB requests. The remaining 9 MiB stay on disk.](Documentation/recovery.svg)
+![A range stalls after 2 of its 8 MiB. The missing 6 MiB are retried in two 3 MiB requests. The other 11 MiB stay on disk.](Documentation/recovery.svg)
 
 [Run the recovery demo](Examples/Recovery/) · [Try the iOS app](Examples/iOS/) · [How recovery works](Documentation/Recovery.md)
 
@@ -15,7 +15,7 @@ In Xcode, choose **File → Add Package Dependencies** and enter `https://github
 For a Swift package, add the dependency and link the product from your target.
 
 ```swift
-.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.3.0"))
+.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.4.0"))
 ```
 
 ```swift
@@ -43,7 +43,7 @@ RangeRelay writes to a private directory beside the destination. Publication is 
 
 ### Pause and resume
 
-Call `download.cancel()` or cancel the Swift task running `start()`. Wait for the attempt to finish before starting another. Cancellation preserves the saved ranges and throws `CancellationError` if it wins the race with publication.
+Call `download.cancel()` or cancel the Swift task running `start()`. Wait for the attempt to finish before starting another. Cancellation preserves the saved ranges and throws `CancellationError` if it wins the race with publication. It also saves what unfinished background requests received, when [the system makes those bytes available](Documentation/Recovery.md#keep-unfinished-bytes).
 
 Create a new `RangeDownload` with the same source and destination to resume, even after restarting the app. Each instance runs once. To explicitly discard an idle partial download, call `try RangeDownload.discardPartialDownload(at: destination)`.
 
@@ -90,6 +90,8 @@ func resume(_ plan: some RangeTransferPlan, transfer: RangeTransfer) async throw
     }
 }
 ```
+
+Return a `recoveryKey` from the plan and call `RangeTransfer.recoverAbandonedSessions(plan:)` at launch to also keep [what the system received after the app exited](Documentation/Recovery.md#after-process-exit).
 
 Use one `RangeTransfer` per attempt. If you supply a `backgroundIdentifier`, use a fresh, nonsecret value such as a UUID for every attempt. Retain it to forward scene changes and session events, just as you would with `RangeDownload`. Progress reports count bytes saved to disk. A whole response with no known length supplies its final size to the plan at the end of the transfer.
 
