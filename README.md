@@ -15,7 +15,7 @@ In Xcode, choose **File → Add Package Dependencies** and enter `https://github
 For a Swift package, add the dependency and link the product from your target.
 
 ```swift
-.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/LUFFLAB/RangeRelay.git", .upToNextMinor(from: "0.3.0"))
 ```
 
 ```swift
@@ -61,7 +61,19 @@ default: break
 
 Forward background session events from your app delegate with [handleEvents(forBackgroundURLSession:completionHandler:)](Examples/iOS/RangeRelayDemo/RangeRelayDemoApp.swift). It returns `false` for a session the instance does not own. Your app must route that event to the appropriate handler.
 
-iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. When the app wakes, RangeRelay lets the system deliver completed files before checking for stalled requests again. RangeRelay resumes from disk on the next start and does not reattach to sessions from a previous process. Force-quitting stops background transfers.
+iOS schedules background transfers. While your app is suspended, its recovery timer and progress callbacks cannot run. When the app wakes, RangeRelay lets the system deliver completed files before checking for stalled requests again.
+
+### After the app exits
+
+If the system ends the app while a background transfer is running, the old session can keep using bandwidth. Call this once at launch, even if the user has yet to resume a download.
+
+```swift
+RangeDownload.cancelAbandonedSessions()
+```
+
+The first `start` in a process also checks for abandoned sessions. Both `RangeDownload` and `RangeTransfer` expose the same cleanup method. Calling either one covers both APIs and returns the number of cancellation requests. Live sessions keep running.
+
+Start a new attempt with the same source and destination to reuse saved ranges. Cleanup leaves checkpoints intact. It depends on session identifiers recorded in the app’s cache since 0.3.0. See [recovery after process exit](Documentation/Recovery.md#after-process-exit) for the limits.
 
 ## Use an existing checkpoint format
 
@@ -79,7 +91,7 @@ func resume(_ plan: some RangeTransferPlan, transfer: RangeTransfer) async throw
 }
 ```
 
-Use one `RangeTransfer` per attempt. Retain it to forward scene changes and session events, just as you would with `RangeDownload`. Progress reports count bytes saved to disk. A whole response with no known length supplies its final size to the plan at the end of the transfer.
+Use one `RangeTransfer` per attempt. If you supply a `backgroundIdentifier`, use a fresh, nonsecret value such as a UUID for every attempt. Retain it to forward scene changes and session events, just as you would with `RangeDownload`. Progress reports count bytes saved to disk. A whole response with no known length supplies its final size to the plan at the end of the transfer.
 
 ## Try it locally
 

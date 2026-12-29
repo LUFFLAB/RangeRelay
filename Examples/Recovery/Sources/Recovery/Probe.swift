@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import RangeRelay
 
@@ -16,17 +17,25 @@ struct Probe {
     static func run() async throws {
         let args = CommandLine.arguments
         guard args.count == 4, let port = UInt16(args[1]), port != 0,
-              ["normal", "backlog", "stall", "return", "cancel", "resume", "changed"].contains(args[2])
+              ["normal", "backlog", "stall", "return", "cancel", "resume",
+               "crash", "relaunch", "changed"].contains(args[2])
         else { throw URLError(.badURL) }
 
         let mode = args[2]
-        let route = mode == "cancel" ? "resume" : mode
+        if mode == "relaunch" {
+            let first = RangeDownload.cancelAbandonedSessions()
+            let second = RangeDownload.cancelAbandonedSessions()
+            guard first == 1, second == 0 else {
+                throw CheckFailed.unexpectedCancellationCounts(first, second)
+            }
+        }
+        let route = ["cancel": "resume", "crash": "relaunch"][mode] ?? mode
         guard let source = URL(string: "http://127.0.0.1:\(port)/\(route)") else {
             throw URLError(.badURL)
         }
         let destination = URL(fileURLWithPath: args[3])
         let download = RangeDownload(from: source, to: destination)
-        if ["normal", "backlog", "stall", "return"].contains(mode) {
+        if ["normal", "backlog", "stall", "return", "crash"].contains(mode) {
             download.prepareForBackground()
         }
 
@@ -47,6 +56,10 @@ struct Probe {
                 if mode == "return", progress.savedBytes == 9 * mib {
                     download.prepareForForeground()
                 }
+                if mode == "crash", progress.savedBytes == 8 * mib {
+                    // Progress follows the checkpoint write. Skip all normal session cleanup.
+                    _exit(0)
+                }
                 if mode == "cancel", progress.savedBytes == mib {
                     download.cancel()
                 }
@@ -57,10 +70,13 @@ struct Probe {
             return
         }
 
-        if mode == "cancel" || mode == "changed" {
+        if ["cancel", "crash", "changed"].contains(mode) {
             throw CheckFailed.unexpectedSuccess
         }
     }
 
-    enum CheckFailed: Error { case unexpectedSuccess }
+    enum CheckFailed: Error {
+        case unexpectedSuccess
+        case unexpectedCancellationCounts(Int, Int)
+    }
 }

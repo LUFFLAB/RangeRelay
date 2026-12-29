@@ -26,6 +26,16 @@ A range can finish while its file is still waiting for the session delegate. Ran
 
 The OS chooses when background requests run. The five-second threshold applies to the running client's timer. It cannot guarantee a retry deadline while the app is suspended. See Apple's [background session lifecycle](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29).
 
+## After process exit
+
+A suspended app can wake and deliver completed files to its live transfer. When the process exits, the transfer loses its in-memory plan and file handle. A new attempt can reuse only the intervals in the saved checkpoint.
+
+Before starting a background session, [RangeRelay](../Sources/RangeRelay/BackgroundSessions.swift) records its identifier in the app’s cache. Each session holds a separate file lock. A normal close removes the record. Process exit releases the lock, so the next launch can find abandoned sessions while other transfers keep their locks.
+
+Call `RangeDownload.cancelAbandonedSessions()` or `RangeTransfer.cancelAbandonedSessions()` at launch. The first transfer also runs this check. Cleanup asks the system to cancel each abandoned session and discards any pending responses. The return value counts cancellation requests. The system may still finish work in flight.
+
+Cleanup is best effort. Clearing the cache removes the identifiers. Sessions created before 0.3.0 have no records. If the client cannot create a record, including when an identifier is already in use, the transfer stays in the foreground. Use a fresh identifier for every attempt and keep credentials out of it.
+
 ## Reproduce the failure
 
-Run [the local example](../Examples/Recovery/). It checks requests against the expected intervals regardless of completion order. A separate cancellation case saves the second MiB first, exits the client and launches a fresh process that must skip that interval. The server compares each completed file with its original random payload.
+Run [the local example](../Examples/Recovery/). It checks requests against the expected intervals regardless of completion order. A separate cancellation case saves the second MiB first, exits the client and launches a fresh process that must skip that interval. The relaunch case exits without closing the background session, checks that the next process requests cancellation once, and skips the saved interval from 8 to 16 MiB. The server compares each completed file with its original random payload.

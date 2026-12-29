@@ -37,6 +37,7 @@ final class Transfer: NSObject, UIApplicationDelegate, ObservableObject {
 
     override init() {
         super.init()
+        RangeDownload.cancelAbandonedSessions()
         if FileManager.default.fileExists(atPath: destination.path) {
             state = .complete
         }

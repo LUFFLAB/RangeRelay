@@ -46,7 +46,16 @@ public extension RangeTransferPlan {
 public final class RangeTransfer: Sendable {
     private let client: TransferClient
 
-    /// Supply a unique identifier when routing background events yourself.
+    /// Request cancellation of abandoned RangeDownload and RangeTransfer sessions at app launch.
+    /// Returns the number of sessions submitted for cancellation. Live transfers and saved
+    /// ranges are preserved. The first start in a process also performs this check.
+    @discardableResult
+    public static func cancelAbandonedSessions() -> Int {
+        TransferClient.cancelAbandonedSessions()
+    }
+
+    /// Supply a new, nonsecret identifier per attempt when routing background events yourself.
+    /// Background sessions store this identifier in the app's cache until close.
     /// onDeferredHandoff runs when a background request made before start takes effect.
     /// For a running transfer, prepareForBackground performs the handoff synchronously.
     public init(allowsCellularAccess: Bool = true, allowsExpensiveNetworkAccess: Bool = true,

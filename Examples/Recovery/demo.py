@@ -14,6 +14,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 MIB = 1 << 20
 BACKGROUND = [(0, 8), (8, 16), (16, 17)]
+SAVED = {"resume": (MIB, 2 * MIB), "relaunch": (8 * MIB, 16 * MIB)}
 RETRIES = {
     "normal": [],
     "backlog": [],
@@ -78,8 +79,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif server.mode in ("stall", "return") and (start, stop) == (0, 8 * MIB):
             self.wfile.write(body[:1024])
             server.release.wait(timeout=40)
-        elif server.mode == "resume" and not probe and (start, stop) != (MIB, 2 * MIB):
-            # In the first process, only the second MiB can reach disk.
+        elif server.mode in SAVED and not probe and (start, stop) != SAVED[server.mode]:
+            # Only one non-leading range can reach disk before the first process exits.
             server.release.wait(timeout=40)
             self.wfile.write(body)
         else:
@@ -96,12 +97,12 @@ def check(binary, folder, mode):
         def run(attempt):
             subprocess.run([binary, str(server.server_port), attempt, destination],
                            check=True, timeout=35)
-            if attempt in ("cancel", "changed") and destination.exists():
+            if attempt in ("cancel", "crash", "changed") and destination.exists():
                 raise RuntimeError(f"{attempt} published an incomplete file")
 
         try:
-            if mode == "resume":
-                run("cancel")
+            if mode in SAVED:
+                run("cancel" if mode == "resume" else "crash")
                 server.release.set()
             run(mode)
         finally:
@@ -116,11 +117,12 @@ def check(binary, folder, mode):
             raise RuntimeError(f"Unexpected ranges in bytes: {requests}")
         ranges = " ".join(f"[{a // MIB},{b // MIB})" for a, b in requests if b > 1)
         print(f"  Requested MiB after probe: {ranges}")
-    elif mode == "resume":
-        saved = [(a, b) for a, b in requests if a < 2 * MIB and b > MIB]
-        if requests.count((0, 1)) != 2 or saved != [(MIB, 2 * MIB)]:
-            raise RuntimeError(f"Expected two probes and no refetch of [1,2): {requests}")
-        print("  The second process skipped the saved MiB.")
+    elif mode in SAVED:
+        start, stop = SAVED[mode]
+        overlaps = [(a, b) for a, b in requests if a < stop and b > start]
+        if requests.count((0, 1)) != 2 or overlaps != [(start, stop)]:
+            raise RuntimeError(f"Expected two probes and no refetch of {SAVED[mode]}: {requests}")
+        print(f"  The second process skipped [{start // MIB},{stop // MIB}) MiB.")
     elif mode == "changed":
         if (0, 1) not in requests or len(requests) < 2:
             raise RuntimeError("The client never received a changed ETag.")
@@ -149,7 +151,7 @@ def main():
         build = ["swift", "build", "--package-path", ROOT, "--scratch-path", folder / "build"]
         subprocess.run(build, check=True)
         output = subprocess.check_output(build + ["--show-bin-path"], text=True).strip()
-        for mode in (*RETRIES, "resume", "changed"):
+        for mode in (*RETRIES, *SAVED, "changed"):
             check(Path(output) / "Recovery", folder, mode)
 
 

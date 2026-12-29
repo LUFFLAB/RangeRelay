@@ -8,7 +8,7 @@ let package = Package(
         .library(name: "RangeRelay", targets: ["RangeRelay"])
     ],
     targets: [
-        .target(name: "RangeRelay"),
+        .target(name: "RangeRelay", resources: [.process("PrivacyInfo.xcprivacy")]),
         .testTarget(name: "RangeRelayTests", dependencies: ["RangeRelay"])
     ]
 )

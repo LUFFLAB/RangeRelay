@@ -17,4 +17,4 @@ Open [RangeRelayDemo.xcodeproj](RangeRelayDemo.xcodeproj), choose the **RangeRel
 
 The server listens on your Mac's loopback interface, which the simulator can reach. Each server restart generates a different file. If you paused before restarting the server, choose **Discard Partial File** after the app detects the change.
 
-The demo keeps one live transfer in memory. After relaunching the app, tap **Download** to reuse any saved ranges. The app does not reconnect to a session from a previous process.
+At launch, the demo calls `RangeDownload.cancelAbandonedSessions()` to stop any background work left behind by an earlier process. Tap **Download** to reuse the saved ranges.
