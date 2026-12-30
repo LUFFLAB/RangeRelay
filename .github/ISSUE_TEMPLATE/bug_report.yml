@@ -1,0 +1,62 @@
+name: Bug report
+description: A download fails, stalls, repeats requests or saves the wrong bytes.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove credentials, private URLs and personal data before you post.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include what you expected and the full error, if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Share a small program, a test or a case for Examples/Recovery/demo.py. If you have none, list the steps.
+    validations:
+      required: true
+  - type: dropdown
+    id: api
+    attributes:
+      label: Which API do you use?
+      options:
+        - RangeDownload
+        - RangeTransfer with a custom plan
+    validations:
+      required: true
+  - type: dropdown
+    id: state
+    attributes:
+      label: Where was the app when it happened?
+      options:
+        - In the foreground
+        - In the background
+        - Relaunched after the process exited
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RangeRelay version
+      placeholder: 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS version and device
+      description: Say whether it is a simulator or a real device.
+      placeholder: iOS 26.1, iPhone 16 Plus
+    validations:
+      required: true
+  - type: textarea
+    id: response
+    attributes:
+      label: Server response
+      description: Paste the status code and the ETag, Last-Modified, Content-Range and Content-Encoding headers of a range request, if you have them.
+      render: text

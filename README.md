@@ -1,5 +1,9 @@
 # RangeRelay
 
+[![Swift](https://github.com/LUFFLAB/RangeRelay/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/LUFFLAB/RangeRelay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/LUFFLAB/RangeRelay)](https://github.com/LUFFLAB/RangeRelay/releases)
+[![License](https://img.shields.io/github/license/LUFFLAB/RangeRelay)](LICENSE)
+
 Resume large HTTP downloads on iOS and macOS. RangeRelay tracks which bytes reached disk, hands unfinished ranges to a background `URLSession`, and retries stalled ranges independently.
 
 **Swift 6 · iOS 16+ · macOS 13+ · No external dependencies**
@@ -7,6 +11,16 @@ Resume large HTTP downloads on iOS and macOS. RangeRelay tracks which bytes reac
 ![A range stalls after 2 of its 8 MiB. The missing 6 MiB are retried in two 3 MiB requests. The other 11 MiB stay on disk.](Documentation/recovery.svg)
 
 [Run the recovery demo](Examples/Recovery/) · [Try the iOS app](Examples/iOS/) · [How recovery works](Documentation/Recovery.md)
+
+## When to use it
+
+`URLSession` can resume a single download task on its own. RangeRelay is for files large enough that starting over hurts.
+
+- A background request can stall partway. RangeRelay requests only the bytes it had left.
+- A download can start in your app, continue in a background session and return without losing saved bytes.
+- The file on the server can change between attempts. RangeRelay checks its URL, ETag and size before it adds bytes to a partial file.
+
+Use `URLSession` directly for small files, or if your server has no byte ranges.
 
 ## Install
 
@@ -117,6 +131,6 @@ For a slower 32 MiB transfer with pause and resume, open the [iPhone Simulator e
 
 ## Contributing
 
-Bug reports are most useful with the OS version, the failing HTTP status, and a small reproducible test. Remove credentials, private URLs and personal data before posting. For behavioral changes, include a unit test or a loopback scenario that reproduces the problem.
+Read the [contribution guide](CONTRIBUTING.md) to report a bug, run the checks or open a pull request. Report security problems [privately](SECURITY.md). The [release notes](https://github.com/LUFFLAB/RangeRelay/releases) list what changed in each version and how to upgrade.
 
 [MIT License](LICENSE) · LUFFLAB
