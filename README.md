@@ -14,9 +14,9 @@ Resume large HTTP downloads on iOS and macOS. RangeRelay tracks which bytes reac
 
 ## When to use it
 
-`URLSession` can resume a single download task on its own. RangeRelay is for files large enough that starting over hurts.
+`URLSession` can resume a single download task on its own. RangeRelay is for large files that are likely to be interrupted.
 
-- A background request can stall partway. RangeRelay requests only the bytes it had left.
+- A background request can stall partway. RangeRelay requests only the missing bytes again.
 - A download can start in your app, continue in a background session and return without losing saved bytes.
 - The file on the server can change between attempts. RangeRelay checks its URL, ETag and size before it adds bytes to a partial file.
 
